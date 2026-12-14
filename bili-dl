@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# bili-dl - Bilibili video downloader (QR login + format menu + yt-dlp)
+set -euo pipefail
+
+# Resolve the real directory of this script (follows symlinks)
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  case "$SOURCE" in
+    /*) ;;
+    *) SOURCE="$DIR/$SOURCE" ;;
+  esac
+done
+APP_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "错误：未找到 node，请先安装 Node.js" >&2
+  exit 1
+fi
+
+if [ ! -d "$APP_DIR/node_modules/qrcode" ]; then
+  echo "正在安装依赖..." >&2
+  (cd "$APP_DIR" && npm install --no-audit --no-fund >/dev/null)
+fi
+
+# Locate yt-dlp: env override > ~/bin > PATH
+if [ -z "${BILI_DL_YTDLP:-}" ]; then
+  for cand in "$HOME/bin/yt-dlp.exe" "$HOME/bin/yt-dlp" "$APP_DIR/yt-dlp.exe" "$APP_DIR/yt-dlp"; do
+    if [ -x "$cand" ]; then
+      BILI_DL_YTDLP="$cand"
+      break
+    fi
+  done
+fi
+if [ -z "${BILI_DL_YTDLP:-}" ]; then
+  if command -v yt-dlp.exe >/dev/null 2>&1; then
+    BILI_DL_YTDLP="$(command -v yt-dlp.exe)"
+  elif command -v yt-dlp >/dev/null 2>&1; then
+    BILI_DL_YTDLP="$(command -v yt-dlp)"
+  fi
+fi
+export BILI_DL_YTDLP="${BILI_DL_YTDLP:-}"
+
+# Locate ffmpeg: env override > ~/bin > directory of ffmpeg on PATH
+if [ -z "${BILI_DL_FFMPEG_DIR:-}" ]; then
+  if [ -x "$HOME/bin/ffmpeg.exe" ] || [ -x "$HOME/bin/ffmpeg" ]; then
+    BILI_DL_FFMPEG_DIR="$HOME/bin"
+  elif command -v ffmpeg >/dev/null 2>&1; then
+    BILI_DL_FFMPEG_DIR="$(dirname "$(command -v ffmpeg)")"
+  fi
+fi
+export BILI_DL_FFMPEG_DIR="${BILI_DL_FFMPEG_DIR:-}"
+
+exec node "$APP_DIR/main.js" "$@"
