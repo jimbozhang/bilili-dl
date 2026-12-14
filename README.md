@@ -1,12 +1,14 @@
 # bilili-dl
 
-B 站视频大会员下载工具：手机扫码登录 → 选择画质 → yt-dlp 下载。支持 Windows（Git Bash）和 Linux。
+B 站视频大会员下载工具：手机扫码登录 → 选择画质 → yt-dlp 下载。
+
+近期版本的 Microsoft Edge 和 Chrome 的 cookies 被加密，身份验证困难，因此制作此工具。
 
 ## 环境要求
 
 | 依赖 | 用途 | 要求 |
 | --- | --- | --- |
-| bash | 运行入口脚本 | 常见版本即可（Windows 用 Git Bash） |
+| bash | 运行入口脚本 | Windows 下可用 Git Bash |
 | Node.js（含 npm） | 扫码登录、格式探测、菜单交互 | 18 及以上 |
 | yt-dlp | 下载视频 | 近期版本（支持 B 站 4K） |
 | ffmpeg / ffprobe | 合并音视频、探测文件 | 近期版本 |
