@@ -1,6 +1,6 @@
 # bilili-dl
 
-B 站视频大会员下载工具：手机扫码登录 → 选择画质 → yt-dlp 下载。
+以会员身份下载 B 站视频。手机扫码登录 → 选择画质 → yt-dlp 下载。
 
 近期版本的 Microsoft Edge 和 Chrome 的 cookies 被加密，身份验证困难，因此制作此工具。
 
