@@ -3,7 +3,6 @@
 
 const https = require('https');
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const readline = require('readline');
 const { spawn, spawnSync } = require('child_process');
@@ -12,7 +11,9 @@ const QRCode = require('qrcode');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0';
 const YTDLP = process.env.BILI_DL_YTDLP || 'yt-dlp';
 const FFMPEG_DIR = process.env.BILI_DL_FFMPEG_DIR || '';
-const MAX_SAMPLES = 8;
+const MAX_SAMPLES = 3;
+const STATE_FILE = '.bili-dl-state.json';
+const COOKIES_CACHE = '.bili-dl-cookies.json';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -133,9 +134,10 @@ function printUsage(stream = process.stdout) {
       '  3. 选择编号后调用 yt-dlp 下载到 <输出目录>/<视频标题>/',
       '',
       '说明：',
-      '  - 登录凭证只写入临时文件，程序退出时自动删除',
+      '  - 登录凭证、二维码等临时文件放在当前目录下的临时目录中，程序退出时自动删除',
+      '  - 登录状态会暂存到当前目录的 .bili-dl-cookies.json，有效时重新运行无需再次扫码，下载完成后删除',
       '  - 输出目录默认是当前目录，可用 -o 指定',
-      '  - 中断后重新运行同一命令会跳过已下载完成的集数',
+      '  - 中断后在同一目录重新运行同一命令会跳过扫码、抽样和菜单，直接续传并跳过已完成的集数',
       '',
     ].join('\n')
   );
@@ -269,6 +271,26 @@ function writeCookiesFile(file, cookies) {
 
 function cookieHeader(cookies) {
   return Object.entries(cookies).map(([k, v]) => k + '=' + v).join('; ');
+}
+
+function loadCachedCookies(file) {
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!j || !j.SESSDATA) return null;
+    return j;
+  } catch {
+    return null;
+  }
+}
+
+function saveCachedCookies(file, cookies) {
+  try {
+    fs.writeFileSync(file, JSON.stringify(cookies), { mode: 0o600 });
+  } catch { /* ignore */ }
+}
+
+function clearCachedCookies(file) {
+  try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
 }
 
 // ---------------------------------------------------------------------------
@@ -477,6 +499,33 @@ async function chooseItem(items, meta) {
 // Download
 // ---------------------------------------------------------------------------
 
+function loadState(outDir, target) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(outDir, STATE_FILE), 'utf8'));
+    if (!j || j.bvid !== target.bvid || (j.p || null) !== (target.p || null)) return null;
+    const g = j.group;
+    if (!g || !g.height || !g.fps || !g.codec) return null;
+    return j;
+  } catch {
+    return null;
+  }
+}
+
+function saveState(outDir, state) {
+  try {
+    fs.mkdirSync(outDir, { recursive: true });
+    fs.writeFileSync(path.join(outDir, STATE_FILE), JSON.stringify(state, null, 2));
+  } catch { /* ignore */ }
+}
+
+function clearState(outDir) {
+  try { fs.rmSync(path.join(outDir, STATE_FILE), { force: true }); } catch { /* ignore */ }
+}
+
+function formatLine(g) {
+  return tierLabel(g.height, g.fps) + ' / ' + (CODEC_LABEL[g.codec] || g.codec) + ' / ' + g.height + 'p' + g.fps + 'fps';
+}
+
 function runDownload({ item, info, target, pages, outDir, cookieFile, selectedPages }) {
   const g = item.group;
   const multi = pages.length > 1;
@@ -507,7 +556,7 @@ function runDownload({ item, info, target, pages, outDir, cookieFile, selectedPa
 
   console.log('\n开始下载...');
   console.log('  视频：' + info.title);
-  console.log('  格式：' + tierLabel(g.height, g.fps) + ' / ' + (CODEC_LABEL[g.codec] || g.codec) + ' / ' + g.height + 'p' + g.fps + 'fps');
+  console.log('  格式：' + formatLine(g));
   console.log('  目录：' + outDir);
   console.log('  集数：' + selectedPages.length + ' 集' + (target.p && multi ? '（P' + target.p + '）' : ''));
   console.log('  命令：yt-dlp ' + args.map((a) => (/[\s"()]/.test(a) ? JSON.stringify(a) : a)).join(' '));
@@ -565,7 +614,7 @@ async function main() {
     process.exit(1);
   }
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bili-dl-'));
+  const tmpDir = fs.mkdtempSync(path.join(process.cwd(), '.bili-dl-tmp-'));
   let cleaned = false;
   const cleanup = () => {
     if (cleaned) return;
@@ -576,16 +625,26 @@ async function main() {
   process.on('SIGINT', () => process.exit(130));
   process.on('SIGTERM', () => process.exit(143));
 
-  // 1. QR login
-  const cookies = await login(tmpDir);
+  // 1. Login: reuse cached cookies when still valid, otherwise QR login
+  const cookiesCacheFile = path.join(process.cwd(), COOKIES_CACHE);
+  let cookies = loadCachedCookies(cookiesCacheFile);
+  let nav = null;
+  if (cookies) {
+    try { nav = await getNav(cookieHeader(cookies)); } catch { nav = null; }
+  }
+  const reusedLogin = !!(cookies && nav && nav.isLogin === true);
+  if (!reusedLogin) {
+    cookies = await login(tmpDir);
+    saveCachedCookies(cookiesCacheFile, cookies);
+    nav = await getNav(cookieHeader(cookies));
+  }
   const cookieFile = path.join(tmpDir, 'cookies.txt');
   writeCookiesFile(cookieFile, cookies);
   const cookieHdr = cookieHeader(cookies);
 
-  const nav = await getNav(cookieHdr);
   const isVip = nav.vipStatus === 1;
   console.log(
-    '\n登录成功：' + (nav.uname || '未知用户') +
+    '\n' + (reusedLogin ? '已复用本地登录状态（无需扫码）：' : '登录成功：') + (nav.uname || '未知用户') +
     (nav.mid ? '（UID ' + nav.mid + '）' : '') +
     ' ｜ ' + (isVip ? '大会员' : '非大会员')
   );
@@ -613,6 +672,39 @@ async function main() {
     ' ｜ ' + pages.length + ' 集 ｜ 总时长 ' + formatDuration(totalDuration) +
     (target.p && pages.length > 1 ? ' ｜ 仅下载 P' + target.p + '：' + (selectedPages[0].part || '') : '')
   );
+
+  const outDir = path.join(outRoot, sanitizeName(info.title));
+
+  const finish = (code) => {
+    if (code === 0) {
+      clearState(outDir);
+      clearCachedCookies(cookiesCacheFile);
+      console.log('\n下载完成。文件位于：' + outDir);
+    } else if (code === 130) {
+      console.log('\n已中断。重新运行相同命令可继续下载（已完成的集数会跳过）。');
+    } else {
+      console.error('\n下载未完成（yt-dlp 退出码 ' + code + '）。重新运行相同命令可尝试续传。');
+    }
+    process.exit(code);
+  };
+
+  // Resume an interrupted download of the same command without re-probing or showing the menu
+  const prev = fs.existsSync(outDir) ? loadState(outDir, target) : null;
+  if (prev) {
+    const g = prev.group;
+    console.log('\n检测到未完成的下载，跳过格式抽样和菜单，直接续传...');
+    const code = await runDownload({
+      item: { group: g },
+      info,
+      target,
+      pages,
+      outDir,
+      cookieFile,
+      selectedPages,
+    });
+    finish(code);
+    return;
+  }
 
   // 3. Probe formats from samples
   const samplePages = pickSamples(selectedPages);
@@ -660,7 +752,6 @@ async function main() {
     it.fits = free == null || it.estBytes <= free;
   }
 
-  const outDir = path.join(outRoot, sanitizeName(info.title));
   const best4k = items.find((it) => it.group.height >= 2160);
 
   renderMenu(items, {
@@ -688,6 +779,12 @@ async function main() {
   }
 
   fs.mkdirSync(outDir, { recursive: true });
+  saveState(outDir, {
+    bvid: target.bvid,
+    p: target.p || null,
+    group: chosen.group,
+    savedAt: new Date().toISOString(),
+  });
   const code = await runDownload({
     item: chosen,
     info,
@@ -698,14 +795,7 @@ async function main() {
     selectedPages,
   });
 
-  if (code === 0) {
-    console.log('\n下载完成。文件位于：' + outDir);
-  } else if (code === 130) {
-    console.log('\n已中断。重新运行相同命令可继续下载（已完成的集数会跳过）。');
-  } else {
-    console.error('\n下载未完成（yt-dlp 退出码 ' + code + '）。重新运行相同命令可尝试续传。');
-  }
-  process.exit(code);
+  finish(code);
 }
 
 main().catch((err) => {
